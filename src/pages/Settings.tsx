@@ -90,7 +90,10 @@ export default function Settings() {
       setUpdate(`Installed ${u.version}. Restarting…`);
       await relaunch();
     } catch (e) {
-      setUpdate(`Update check failed: ${errText(e)}`);
+      const m = errText(e);
+      setUpdate(/pubkey|public key|signature|latest\.json|404/i.test(m)
+        ? "Updates aren't set up for this build yet (no signed releases). Install new versions from the GitHub releases page."
+        : `Update check failed: ${m}`);
     }
   }
 
