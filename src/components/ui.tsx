@@ -90,12 +90,13 @@ export function Confirm(props: {
   if (!props.open) return null;
   return (
     <div className="fixed inset-0 z-50 grid place-items-center bg-black/60" onClick={props.onCancel}>
-      <div role="dialog" aria-modal className="w-[460px] rounded-lg border border-line bg-panel p-5" onClick={(e) => e.stopPropagation()}>
+      <div role="dialog" aria-modal aria-labelledby="confirm-title" aria-describedby="confirm-desc"
+        className="w-[460px] rounded-lg border border-line bg-panel p-5" onClick={(e) => e.stopPropagation()}>
         <div className="mb-1 flex items-center gap-2">
-          <h2 className="text-base font-semibold">{props.title}</h2>
+          <h2 id="confirm-title" className="text-base font-semibold">{props.title}</h2>
           {props.dryRun ? <Badge tone="warn">DRY RUN</Badge> : <Badge tone="bad">LIVE</Badge>}
         </div>
-        <p className="mb-4 text-xs text-mute">
+        <p id="confirm-desc" className="mb-4 text-xs text-mute">
           {props.dryRun ? "Nothing will change. Commands are only listed in the log." : "This changes a remote. Check the account and repository."}
         </p>
         <dl className="mb-5 grid grid-cols-[110px_1fr] gap-y-1.5 text-[13px]">

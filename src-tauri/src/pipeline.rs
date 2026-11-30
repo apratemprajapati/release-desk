@@ -184,7 +184,10 @@ pub fn overview(ctx: &Ctx, p: &Project) -> Overview {
         o.behind = s.behind;
     }
     o.last_tag = git::last_tag(ctx, &repo, &version::tag_glob(&p.tag_format));
-    o.unreleased = git::commits_since(ctx, &repo, o.last_tag.as_deref()).map(|c| notes::parse_all(&c).len()).unwrap_or(0);
+    // Cheap count for the dashboard, which refreshes every 15 s: no full log parse.
+    let range = o.last_tag.as_ref().map(|t| format!("{t}..HEAD")).unwrap_or_else(|| "HEAD".into());
+    o.unreleased = git::read(ctx, &repo, &["rev-list", "--count", "--max-count=10000", "--invert-grep", "--grep=^chore(release):", &range])
+        .ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
     o
 }
 
@@ -255,7 +258,7 @@ impl Desk {
         let r = (|| {
             let repo = Desk::repo(p);
             git::stage_checked(&ctx, &repo, files, allow_secrets)?;
-            git::commit(&ctx, &repo, message)?;
+            git::commit_paths(&ctx, &repo, message, files)?;
             Ok(json!({ "files": files, "message": message }))
         })();
         self.record(run, "commit", &started, &ctx, &r)
@@ -318,11 +321,24 @@ impl Desk {
             let v = Version::parse(next.trim_start_matches('v')).map_err(|e| Error::Version(e.to_string()))?;
             let tag = version::render_tag(&p.tag_format, &v);
             let branch = git::current_branch(&ctx, &repo)?;
+            if branch == "HEAD" {
+                return Err(Error::Blocked("no branch is checked out (detached HEAD): check out the release branch first".into()));
+            }
             if branch != p.release_branch {
-                ctx.log(&format!("warning: on '{branch}', release branch is '{}'", p.release_branch));
+                if !dry {
+                    return Err(Error::Blocked(format!(
+                        "on '{branch}', but the release branch is '{}'. Switch branches, or change the release branch in Edit project",
+                        p.release_branch
+                    )));
+                }
+                ctx.log(&format!("warning: on '{branch}', release branch is '{}' (a live run stops here)", p.release_branch));
             }
             let mut committed = false;
             if git::tag_exists(&ctx, &repo, &tag) {
+                let at = git::commit_of(&ctx, &repo, &tag)?;
+                if at != git::head_sha(&ctx, &repo)? {
+                    ctx.log(&format!("note: {tag} points at {}, not at the current commit", &at[..at.len().min(7)]));
+                }
                 ctx.log(&format!("tag {tag} already exists, skipping commit and tag"));
             } else {
                 let mut files: Vec<String> = vec![];
@@ -354,7 +370,7 @@ impl Desk {
                         changed
                     };
                     git::stage(&ctx, &repo, &to_stage)?;
-                    git::commit(&ctx, &repo, &format!("chore(release): {tag}"))?;
+                    git::commit_paths(&ctx, &repo, &format!("chore(release): {tag}"), &to_stage)?;
                     committed = true;
                 }
                 git::annotated_tag(&ctx, &repo, &tag, &format!("{tag}\n\n{notes_md}"))?;
@@ -397,6 +413,15 @@ impl Desk {
                 return Err(Error::GitHub("no GitHub account configured (Settings)".into()));
             };
             ctx.log(&format!("account: {} ({})", acc.label, acc.github_login));
+            // Without the tag on GitHub, GitHub would create it itself on the default
+            // branch's latest commit, which may not be the commit that was released.
+            let remote = git::read(&ctx, &Desk::repo(p), &["ls-remote", "--tags", "origin", &format!("refs/tags/{tag}")]).unwrap_or_default();
+            if remote.trim().is_empty() {
+                if !dry {
+                    return Err(Error::Blocked(format!("tag {tag} is not on GitHub yet: run the tag step (push) first")));
+                }
+                ctx.log(&format!("note: {tag} is not on GitHub yet; a live run stops here until it is pushed"));
+            }
             let prerelease = prerelease || !v.pre.is_empty();
             let rel = match gh.release_by_tag(&ctx, &p.owner, &p.repo, &tag).await? {
                 Some(r) => {
@@ -481,6 +506,20 @@ fn unzip(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
         out.push((name, buf));
     }
     Ok(out)
+}
+
+/// What each file would contain if the only change to its committed content
+/// were the version bump (computed in a scratch copy, never in the repo).
+fn bump_only(a: &AdapterConfig, bases: &[(String, String)], v: &Version) -> Result<Vec<(String, String)>> {
+    let tmp = tempfile::tempdir()?;
+    for (rel, content) in bases {
+        let full = crate::safety::repo_path(tmp.path(), rel)?;
+        if let Some(d) = full.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        std::fs::write(full, content)?;
+    }
+    Ok(version::plan_write(a, tmp.path(), v)?.into_iter().map(|e| (e.path, e.content)).collect())
 }
 
 fn render_input(tpl: &str, version: &str, tag: &str, notes_md: &str) -> String {
@@ -761,48 +800,73 @@ impl Desk {
             if release_commit && !p.local_only && git::is_on_remote(&ctx, &repo, "HEAD")? {
                 return Err(Error::Blocked(format!("{tag} commit is already pushed. Rollback never rewrites remote history")));
             }
+            let head = git::head_sha(&ctx, &repo)?;
             if git::tag_exists(&ctx, &repo, &tag) {
                 if !p.local_only && git::read(&ctx, &repo, &["ls-remote", "--tags", "origin", &format!("refs/tags/{tag}")])
                     .map(|o| !o.trim().is_empty()).unwrap_or(false)
                 {
                     return Err(Error::Blocked(format!("tag {tag} is already on origin")));
                 }
-                git::write(&ctx, &repo, &["tag", "-d", &tag])?;
-            }
-            if release_commit {
-                git::write(&ctx, &repo, &["reset", "--soft", "HEAD~1"])?;
-            }
-            // Restore version files to HEAD (drops the bump whether committed or not).
-            let mut files = vec![];
-            for a in &p.adapters {
-                files.extend(version::plan_write(a, &repo, &v).unwrap_or_default().into_iter().map(|e| e.path));
-            }
-            if p.options.changelog {
-                let f = p.options.changelog_file.clone();
-                if git::is_tracked(&ctx, &repo, &f) || release_commit {
-                    files.push(f);
+                // Only a tag this release made (on the current commit) is deleted.
+                if git::commit_of(&ctx, &repo, &tag)? == head {
+                    git::write(&ctx, &repo, &["tag", "-d", &tag])?;
+                } else {
+                    ctx.log(&format!("{tag} points at another commit: left in place"));
                 }
             }
-            // Files new in the release commit are not in HEAD after the reset: unstage them instead.
-            let (tracked, new): (Vec<String>, Vec<String>) = files.into_iter().partition(|f| {
-                git::read(&ctx, &repo, &["cat-file", "-e", &format!("HEAD:{f}")]).is_ok()
-            });
-            if !new.is_empty() {
-                let mut args = vec!["reset", "-q", "--"];
-                args.extend(new.iter().map(|s| s.as_str()));
-                git::write(&ctx, &repo, &args)?;
-                ctx.log(&format!("left as untracked (new in this release): {}", new.join(", ")));
+            let mut restored = vec![];
+            let mut kept = vec![];
+            if release_commit {
+                let in_commit: Vec<String> = git::read(&ctx, &repo, &["show", "--name-only", "--format=", "HEAD"])?
+                    .lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect();
+                // Files with edits made after the release commit are left alone.
+                let dirty: Vec<String> = in_commit.iter()
+                    .filter(|f| git::read(&ctx, &repo, &["diff", "--name-only", "HEAD", "--", f]).map(|o| !o.trim().is_empty()).unwrap_or(true))
+                    .cloned().collect();
+                git::write(&ctx, &repo, &["reset", "--soft", "HEAD~1"])?;
+                for f in in_commit {
+                    if dirty.contains(&f) {
+                        kept.push(f);
+                    } else if git::read(&ctx, &repo, &["cat-file", "-e", &format!("HEAD:{f}")]).is_ok() {
+                        git::write(&ctx, &repo, &["checkout", "HEAD", "--", &f])?;
+                        restored.push(f);
+                    } else {
+                        // New in the release (e.g. a first CHANGELOG.md): unstage, keep the file.
+                        git::write(&ctx, &repo, &["reset", "-q", "--", &f])?;
+                        kept.push(f);
+                    }
+                }
+            } else {
+                // Bump written but not committed: restore a file only if its current
+                // content is exactly the bump, so hand edits are never discarded.
+                for a in &p.adapters {
+                    let edits = version::plan_write(a, &repo, &v).unwrap_or_default();
+                    let bases: Vec<(String, String)> = edits.iter()
+                        .filter_map(|e| git::read(&ctx, &repo, &["show", &format!("HEAD:{}", e.path)]).ok().map(|b| (e.path.clone(), b)))
+                        .collect();
+                    let expected = bump_only(a, &bases, &v).unwrap_or_default();
+                    for (path, base) in &bases {
+                        let now_text = std::fs::read_to_string(crate::safety::repo_path(&repo, path)?).unwrap_or_default();
+                        if &now_text == base {
+                            continue; // nothing to undo
+                        }
+                        if expected.iter().any(|(p2, c)| p2 == path && *c == now_text) {
+                            git::write(&ctx, &repo, &["checkout", "HEAD", "--", path])?;
+                            restored.push(path.clone());
+                        } else {
+                            kept.push(path.clone());
+                        }
+                    }
+                }
             }
-            let files = tracked;
-            if !files.is_empty() {
-                let mut args = vec!["checkout", "HEAD", "--"];
-                args.extend(files.iter().map(|s| s.as_str()));
-                git::write(&ctx, &repo, &args)?;
+            if !kept.is_empty() {
+                ctx.log(&format!("left untouched (other changes or new files): {}", kept.join(", ")));
             }
+            let files = restored;
             if let Some(id) = run {
                 let _ = self.store.set_run(id, None, if dry { "dry-run" } else { "rolled-back" });
             }
-            Ok(json!({ "tag": tag, "removed_commit": release_commit, "restored": files }))
+            Ok(json!({ "tag": tag, "removed_commit": release_commit, "restored": files, "kept": kept }))
         })();
         self.record(run, "rollback", &started, &ctx, &r)
     }

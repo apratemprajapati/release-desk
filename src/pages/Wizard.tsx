@@ -192,6 +192,8 @@ export default function Wizard({ id, resumeRunId, go }: { id: number; resumeRunI
 
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
+      // Never fire the step's main action behind an open confirmation dialog.
+      if (document.querySelector('[role="dialog"]')) return;
       if (e.ctrlKey && e.key === "Enter") (document.querySelector("[data-primary]") as HTMLButtonElement | null)?.click();
       if (e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
         const vis = STEPS.filter((s) => !project?.pipeline.length || (s.key === "changes" ? true : project.pipeline.includes(s.key)));

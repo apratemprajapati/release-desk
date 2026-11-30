@@ -7,6 +7,10 @@ on:
     inputs:
       reason: { required: false, type: string, default: manual }
 
+# Least privilege: these jobs only read the repo. Release Desk creates the release itself.
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true

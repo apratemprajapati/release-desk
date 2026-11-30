@@ -14,7 +14,10 @@ Return only the markdown, nothing before or after it.\n\n<notes>\n";
 
 pub async fn polish(base: Option<&str>, key: &str, model: &str, notes: &str) -> Result<String> {
     crate::redact::register_secret(key);
-    let resp = reqwest::Client::new()
+    let resp = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .timeout(std::time::Duration::from_secs(180))
+        .build()?
         .post(format!("{}/v1/messages", base.unwrap_or(API)))
         .header("x-api-key", key)
         .header("anthropic-version", "2023-06-01")

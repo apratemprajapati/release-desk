@@ -93,7 +93,7 @@ impl Runners {
         if let Some(mut c) = child {
             let pid = c.id().to_string();
             if cfg!(windows) {
-                let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &pid]).output();
+                let _ = crate::git::hidden(&mut Command::new("taskkill")).args(["/T", "/F", "/PID", &pid]).output();
             } else {
                 let _ = Command::new("kill").args(["-TERM", &format!("-{pid}")]).output();
             }

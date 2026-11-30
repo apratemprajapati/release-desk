@@ -101,6 +101,14 @@ Set these per project under **Edit project**:
   that git would read as options. Owner, repo and tag names are validated before they go into
   GitHub API URLs. Artifact zips are capped at 1000 entries and 2 GiB.
 - **Runners** started from the app are stopped when the app quits.
+- **Commits contain only what you picked**: the commit step and the release commit use
+  `git commit -- <files>`, so anything you staged by hand stays out.
+- **Releases are made from the release branch** with the tag already on GitHub. Otherwise
+  GitHub would create the tag itself on the default branch.
+- **Rollback never discards your edits**: it restores only files whose content is exactly the
+  bump or the release commit, and deletes a tag only if this release made it.
+- **Responsive on Windows**: git runs without console windows and off the UI thread. Stalled
+  transfers and API calls time out instead of hanging.
 - **Idempotent**: tag step skips commit/tag if the tag exists; release step reuses an
   existing release for the tag.
 

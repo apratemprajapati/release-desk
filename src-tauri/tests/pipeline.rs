@@ -585,3 +585,80 @@ fn notes_for_an_existing_tag_cover_previous_tag_to_it() {
     assert_eq!(plan.commits.len(), 2, "feat(core) and fix since v1.0.0");
     assert!(plan.notes.contains("### Features") && plan.notes.contains("### Fixes"));
 }
+
+// ================================================================ audit 2
+
+#[test]
+fn commit_includes_only_selected_files() {
+    let fx = fixture();
+    std::fs::write(fx.work.join("staged-by-hand.txt"), "x").unwrap();
+    sh(&fx.work, &["add", "staged-by-hand.txt"]);
+    let d = desk(None);
+    let pid = d.store.add_project(&project(&fx, true)).unwrap();
+    let p = d.store.project(pid).unwrap();
+    let o = d.step_commit(None, &p, false, &["b.txt".into()], "fix: only b");
+    assert!(o.ok, "{}", o.log);
+    assert_eq!(sh(&fx.work, &["show", "--name-only", "--format=", "HEAD"]), "b.txt");
+    assert_eq!(sh(&fx.work, &["diff", "--cached", "--name-only"]), "staged-by-hand.txt", "still staged, not committed");
+}
+
+#[test]
+fn release_commit_excludes_hand_staged_files_and_needs_release_branch() {
+    let fx = fixture();
+    std::fs::write(fx.work.join("wip.txt"), "x").unwrap();
+    sh(&fx.work, &["add", "wip.txt"]);
+    let d = desk(None);
+    let pid = d.store.add_project(&project(&fx, true)).unwrap();
+    let p = d.store.project(pid).unwrap();
+    assert!(d.step_version(None, &p, false, "1.1.0").ok);
+    let t = d.step_tag(None, &p, false, "1.1.0", "n");
+    assert!(t.ok, "{}", t.log);
+    assert_eq!(sh(&fx.work, &["show", "--name-only", "--format=", "HEAD"]), "package.json");
+    // Wrong branch: dry run warns, live run stops.
+    sh(&fx.work, &["checkout", "-q", "-b", "other"]);
+    assert!(d.step_tag(None, &p, true, "1.2.0", "n").ok);
+    let w = d.step_tag(None, &p, false, "1.2.0", "n");
+    assert!(!w.ok && w.log.contains("release branch is 'main'"), "{}", w.log);
+    // Detached HEAD is refused.
+    sh(&fx.work, &["checkout", "-q", "--detach"]);
+    assert!(!d.step_tag(None, &p, false, "1.2.0", "n").ok);
+}
+
+#[test]
+fn rollback_never_discards_hand_edits() {
+    let fx = fixture();
+    let d = desk(None);
+    let pid = d.store.add_project(&project(&fx, true)).unwrap();
+    let p = d.store.project(pid).unwrap();
+    // Bump written, then a hand edit to the same file: rollback keeps it.
+    assert!(d.step_version(None, &p, false, "1.1.0").ok);
+    let edited = std::fs::read_to_string(fx.work.join("package.json")).unwrap().replace("\"demo\"", "\"demo-renamed\"");
+    std::fs::write(fx.work.join("package.json"), &edited).unwrap();
+    let r = d.rollback(None, &p, false, "1.1.0");
+    assert!(r.ok, "{}", r.log);
+    assert_eq!(std::fs::read_to_string(fx.work.join("package.json")).unwrap(), edited, "hand edit kept");
+    assert!(r.log.contains("left untouched"), "{}", r.log);
+    // A pure bump is restored.
+    sh(&fx.work, &["checkout", "--", "package.json"]);
+    assert!(d.step_version(None, &p, false, "1.1.0").ok);
+    assert!(d.rollback(None, &p, false, "1.1.0").ok);
+    assert!(std::fs::read_to_string(fx.work.join("package.json")).unwrap().contains("\"1.0.0\""));
+    // An old tag on another commit is never deleted.
+    sh(&fx.work, &["tag", "-a", "v1.1.0", "-m", "old", "HEAD~1"]);
+    let r2 = d.rollback(None, &p, false, "1.1.0");
+    assert!(r2.ok && r2.log.contains("points at another commit"), "{}", r2.log);
+    assert!(sh(&fx.work, &["tag", "-l"]).contains("v1.1.0"));
+}
+
+#[tokio::test]
+async fn release_refuses_tag_missing_on_github() {
+    let fx = fixture();
+    let gh = github_mock().await;
+    let d = desk(Some(gh.uri()));
+    let pid = d.store.add_project(&project(&fx, false)).unwrap();
+    let p = d.store.project(pid).unwrap();
+    let r = d.step_release(None, &p, false, "1.1.0", "notes", false).await;
+    assert!(!r.ok && r.log.contains("not on GitHub yet"), "{}", r.log);
+    let dry = d.step_release(None, &p, true, "1.1.0", "notes", false).await;
+    assert!(dry.ok && dry.log.contains("a live run stops here"), "{}", dry.log);
+}

@@ -23,12 +23,27 @@ fn is_read(args: &[&str]) -> bool {
     }
 }
 
+/// Hide the console window that Windows opens for every child process of a GUI app.
+pub fn hidden(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd
+}
+
 fn raw(ctx: &Ctx, repo: &Path, args: &[&str]) -> Result<String> {
-    let out = Command::new(&ctx.git_path)
+    let mut cmd = Command::new(&ctx.git_path);
+    hidden(&mut cmd)
+        // A stalled HTTPS transfer (under 1 KB/s for 2 minutes) fails instead of hanging the step.
+        .args(["-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=120"])
         .arg("-C")
         .arg(repo)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::null());
+    let out = cmd
         .output()
         .map_err(|e| Error::Git(format!("cannot run git ({}): {e}", ctx.git_path)))?;
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
@@ -243,6 +258,24 @@ pub fn stage_checked(ctx: &Ctx, repo: &Path, files: &[String], allow_secrets: bo
         )));
     }
     let mut args = vec!["add", "-A", "--"];
+    args.extend(files.iter().map(|s| s.as_str()));
+    write(ctx, repo, &args)?;
+    Ok(())
+}
+
+/// Commit only `files` (`git commit -- <paths>`), so anything else that was
+/// already staged by hand stays staged and out of this commit.
+pub fn commit_paths(ctx: &Ctx, repo: &Path, message: &str, files: &[String]) -> Result<()> {
+    if message.trim().is_empty() {
+        return Err(Error::Git("empty commit message".into()));
+    }
+    if files.is_empty() {
+        return Err(Error::Git("no files to commit".into()));
+    }
+    let mut tmp = tempfile::NamedTempFile::new()?;
+    std::io::Write::write_all(&mut tmp, message.as_bytes())?;
+    let p = tmp.path().to_string_lossy().to_string();
+    let mut args = vec!["commit", "--cleanup=whitespace", "-F", p.as_str(), "--"];
     args.extend(files.iter().map(|s| s.as_str()));
     write(ctx, repo, &args)?;
     Ok(())
