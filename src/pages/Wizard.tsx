@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ask as nativeAsk } from "@tauri-apps/plugin-dialog";
 import { Account, api, Base, Bump, errText, openUrl, Plan, PrStatus, Project, StepOutcome, WorkflowRun } from "../lib/api";
-import { Badge, Button, Card, Confirm, inputCls, Log } from "../components/ui";
+import { Badge, Button, Card, Confirm, inputCls, Kbd, Log, Spinner } from "../components/ui";
+import { isTyping, setLeaveGuard } from "../lib/nav";
 import { Changes } from "../components/Changes";
 import { NotesEditor } from "../components/NotesEditor";
 import { ActionsMonitor } from "../components/ActionsMonitor";
@@ -28,7 +29,12 @@ const FROM_LOG: Record<string, Key> = {
   tag: "tag", dispatch: "actions", release: "release", attach: "release", publish: "publish",
 };
 
-const ICON: Record<State, string> = { idle: "○", running: "⏳", ok: "✓", dry: "◌", fail: "✗", skip: "–" };
+const ICON: Record<State, string> = { idle: "○", running: "", ok: "✓", dry: "◌", fail: "✗", skip: "-" };
+const STATE_LABEL: Record<State, string> = { idle: "not run", running: "running", ok: "done", dry: "simulated", fail: "failed", skip: "skipped" };
+const BUMPS: { kind: "auto" | "patch" | "minor" | "major" | "prerelease" | "custom"; label: string }[] = [
+  { kind: "auto", label: "Auto" }, { kind: "patch", label: "Patch" }, { kind: "minor", label: "Minor" },
+  { kind: "major", label: "Major" }, { kind: "prerelease", label: "Prerelease" }, { kind: "custom", label: "Custom" },
+];
 const TONE: Record<State, string> = { idle: "text-mute", running: "text-accent", ok: "text-ok", dry: "text-warn", fail: "text-bad", skip: "text-mute" };
 
 const initialStates = (p: Project | null) =>
@@ -62,6 +68,9 @@ export default function Wizard({ id, resumeRunId, go }: { id: number; resumeRunI
   const [repoConfig, setRepoConfig] = useState<string[]>([]);
   const [aiReady, setAiReady] = useState(false);
   const [confirm, setConfirm] = useState<null | { title: string; lines: [string, string][]; run: () => void; danger?: boolean }>(null);
+  // True once the run is closed (published, finished or abandoned): nothing left to lose on leave.
+  const [finished, setFinished] = useState(false);
+  const [customDraft, setCustomDraft] = useState("");
 
   // ---------------------------------------------------------------- load / resume
   useEffect(() => {
@@ -113,6 +122,29 @@ export default function Wizard({ id, resumeRunId, go }: { id: number; resumeRunI
   }, [id, frozen]);
   useEffect(() => { if (!frozen) loadPlan(bump); }, [bump, refresh]);
 
+  // Custom version: debounce typing so every keystroke does not recompute the plan.
+  useEffect(() => {
+    if (bump.kind !== "custom" || customDraft === bump.version) return;
+    const t = setTimeout(() => setBump({ kind: "custom", version: customDraft.trim() }), 350);
+    return () => clearTimeout(t);
+  }, [customDraft, bump.kind]); // switching away from Custom cancels a pending update
+
+  // Leaving mid-run: warn while a step runs or a live run is open. The run stays resumable from History.
+  const guardState = useRef({ busy, runId, finished, dry });
+  guardState.current = { busy, runId, finished, dry };
+  useEffect(() => {
+    setLeaveGuard(async () => {
+      const g = guardState.current;
+      if (g.busy) return nativeAsk("A step is still running. Leave anyway? Its result is still recorded in History.", { title: "Leave release", kind: "warning" });
+      if (g.runId && !g.finished && !g.dry)
+        return nativeAsk(`Run #${g.runId} is not finished. Leave it open? You can resume it from History.`, { title: "Leave release", kind: "warning" });
+      // A dry run changes nothing: close it so History does not list it as still running.
+      if (g.runId && !g.finished && g.dry) await api.finishRun(g.runId, "dry-run").catch(() => {});
+      return true;
+    });
+    return () => setLeaveGuard(null);
+  }, []);
+
   // Poll PR checks every 5 s while the merge step is open.
   useEffect(() => {
     if (active !== "merge" || !prNumber || !project || project.local_only) return;
@@ -134,6 +166,16 @@ export default function Wizard({ id, resumeRunId, go }: { id: number; resumeRunI
     return r.run_id;
   }
 
+  /** The first step at or after `k` that this project runs and is allowed to run (skips
+   *  steps left out of the pipeline and remote steps of a local-only project). */
+  const advance = (k: Key): Key => {
+    if (!project) return k;
+    const runs = (s: (typeof STEPS)[number]) =>
+      !(project.local_only && s.remote) &&
+      (!project.pipeline.length || (s.key === "changes" ? true : project.pipeline.includes(s.key)));
+    return STEPS.slice(STEPS.findIndex((s) => s.key === k)).find(runs)?.key ?? k;
+  };
+
   async function exec(key: Key, fn: (b: Base) => Promise<StepOutcome>, next?: Key, title?: string) {
     setBusy(true);
     setState((s) => ({ ...s, [key]: "running" }));
@@ -143,8 +185,9 @@ export default function Wizard({ id, resumeRunId, go }: { id: number; resumeRunI
       append(title ?? STEPS.find((s) => s.key === key)!.label, o);
       setState((s) => ({ ...s, [key]: o.ok ? (dry ? "dry" : "ok") : "fail" }));
       if (o.ok) {
+        if (key === "publish") setFinished(true); // the backend closes the run on publish
         if (!dry) setRefresh((n) => n + 1);
-        if (next) setActive(next);
+        if (next) setActive(advance(next));
       }
       return o;
     } catch (e) {
@@ -159,22 +202,36 @@ export default function Wizard({ id, resumeRunId, go }: { id: number; resumeRunI
   const acctLine: [string, string] = ["Account", account ? `${account.label} (@${account.github_login})` : "none configured"];
   const ask = (title: string, lines: [string, string][], run: () => void, danger = false) =>
     setConfirm({ title, lines: [acctLine, ["Repository", target], ...lines], run, danger });
-  const skip = (k: Key, next: Key) => { setState((s) => ({ ...s, [k]: "skip" })); setActive(next); };
+  const skip = (k: Key, next: Key) => { setState((s) => ({ ...s, [k]: "skip" })); setActive(advance(next)); };
 
   const startOver = async () => {
-    if (runId) await api.finishRun(runId, dry ? "dry-run" : "abandoned").catch(() => {});
+    if (busy) return;
+    if (runId && !finished && !dry &&
+      !(await nativeAsk(`Abandon run #${runId}? Changes already made (commits, tags, pushes) stay; the run is marked abandoned.`, { title: "Start over", kind: "warning" })))
+      return;
+    if (runId && !finished) await api.finishRun(runId, dry ? "dry-run" : "abandoned").catch(() => {});
     setRunId(null);
+    setFinished(false);
     setState(initialStates(project));
     setReleaseId(null); setReleaseUrl(""); setFrozen(null); setPrNumber(null); setPrStatus(null);
-    setActionsRun(null); setActionsRunId(null);
-    setBump({ kind: "auto" }); setNotes(""); setAllowFailing(false); setPrerelease(false);
+    setActionsRun(null); setActionsRunId(null); setAllowFailing(false); setPrerelease(false);
+    setBump({ kind: "auto" }); setCustomDraft(""); setNotes("");
     setActive("changes");
     setLog("");
     setRefresh((n) => n + 1);
   };
 
-  const finishLocal = async () => {
-    if (runId) await api.finishRun(runId, dry ? "dry-run" : "done");
+  const finishRun = async () => {
+    if (runId && !finished) {
+      try {
+        await api.finishRun(runId, dry ? "dry-run" : "done");
+      } catch (e) {
+        append("Finish", `ERROR: ${errText(e)}`);
+        return;
+      }
+    }
+    setFinished(true);
+    guardState.current.finished = true; // the guard runs before React re-renders
     go({ page: "history", id });
   };
 
@@ -192,18 +249,23 @@ export default function Wizard({ id, resumeRunId, go }: { id: number; resumeRunI
 
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
-      // Never fire the step's main action behind an open confirmation dialog.
-      if (document.querySelector('[role="dialog"]')) return;
-      if (e.ctrlKey && e.key === "Enter") (document.querySelector("[data-primary]") as HTMLButtonElement | null)?.click();
-      if (e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      if (confirm) return; // the dialog owns the keyboard
+      if (e.ctrlKey && e.key === "Enter") {
+        e.preventDefault();
+        (document.querySelector("[data-primary]:not([disabled])") as HTMLButtonElement | null)?.click();
+      } else if (e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+        e.preventDefault();
         const vis = STEPS.filter((s) => !project?.pipeline.length || (s.key === "changes" ? true : project.pipeline.includes(s.key)));
         const i = vis.findIndex((s) => s.key === active) + (e.key === "ArrowDown" ? 1 : -1);
         if (vis[i]) setActive(vis[i].key);
+      } else if (e.altKey && e.key === "ArrowLeft" && !isTyping(e)) {
+        e.preventDefault();
+        go({ page: "dashboard" });
       }
     };
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
-  }, [active]);
+  }, [active, project, confirm, go]);
 
   if (!project) return <p className="p-6 text-mute">Loading…</p>;
   const o = project.options;
@@ -212,46 +274,53 @@ export default function Wizard({ id, resumeRunId, go }: { id: number; resumeRunI
     ? project.pipeline.includes("status") || project.pipeline.includes("commit")
     : project.pipeline.includes(k));
   const visible = STEPS.filter((s) => enabled(s.key));
-  const nextVisible = (k: Key): Key => {
-    const i = visible.findIndex((s) => s.key === k);
-    return (visible[i + 1] ?? visible[i]).key;
-  };
-  const published = state.publish === "ok" || state.publish === "dry";
   const needPlan = (k: Key) => ["tag", "actions", "release", "publish"].includes(k) && !plan;
+  // A semver prerelease (1.2.0-rc.1) must be marked as one on GitHub; the box only adds it otherwise.
+  const forcedPre = !!plan?.next.includes("-");
+  const isPre = prerelease || forcedPre;
 
   return (
     <div className="flex h-full flex-col">
       <header className="flex items-center gap-3 border-b border-line px-5 py-3">
-        <Button onClick={() => go({ page: "dashboard" })}>←</Button>
+        <Button onClick={() => go({ page: "dashboard" })} aria-label="Back to projects" title="Back to projects (Alt+←)">←</Button>
         <div className="min-w-0">
-          <div className="font-semibold">Release {project.name}</div>
-          <div className="text-xs text-mute">
+          <div className="truncate font-semibold">Release {project.name}</div>
+          <div className="truncate text-xs text-mute">
             {project.local_only ? "local-only" : `${target} · ${account ? `@${account.github_login}` : "no account"}`}
-            {runId ? ` · run #${runId}` : ""}
+            {runId ? ` · run #${runId}${finished ? " (closed)" : ""}` : ""}
           </div>
         </div>
-        <div className="ml-auto flex items-center gap-3">
+        <div className="ml-auto flex items-center gap-2">
           <label className={`flex items-center gap-2 rounded-md border px-3 py-1.5 text-[13px] ${dry ? "border-warn/50 bg-warn/10 text-warn" : "border-bad/50 bg-bad/10 text-bad"}`}
-            title={runId ? "Start over to change mode" : ""}>
+            title={runId ? "Start over to change mode" : "Untick to make real changes"}>
             <input type="checkbox" checked={dry} disabled={!!runId} onChange={(e) => setDry(e.target.checked)} />
-            Dry run {dry ? "(no changes)" : "OFF: live"}
+            {dry ? "Dry run (no changes)" : "Live: makes real changes"}
           </label>
-          <Button onClick={startOver}>Start over</Button>
+          {runId && !finished && <Button disabled={busy} onClick={finishRun} title="Close this run and open its history">Finish run</Button>}
+          <Button disabled={busy} onClick={startOver}>Start over</Button>
         </div>
       </header>
 
       <div className="flex min-h-0 flex-1">
-        <ol className="w-56 shrink-0 border-r border-line p-3">
+        <ol aria-label="Release steps" className="w-56 shrink-0 overflow-auto border-r border-line p-3">
           {visible.map((s, i) => (
             <li key={s.key}>
-              <button onClick={() => setActive(s.key)}
-                className={`mb-0.5 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] ${active === s.key ? "bg-panel2" : "hover:bg-panel"}`}>
-                <span className={`w-4 text-center ${TONE[state[s.key]]}`}>{ICON[state[s.key]]}</span>
-                <span className={locked(s.key) ? "text-mute line-through" : ""}>{i + 1}. {s.label}</span>
+              <button type="button" onClick={() => setActive(s.key)} aria-current={active === s.key ? "step" : undefined}
+                title={`${s.label}: ${STATE_LABEL[state[s.key]]}`}
+                className={`mb-0.5 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] ${active === s.key ? "bg-panel2 text-ink" : "hover:bg-panel2/60"}`}>
+                <span className={`grid w-4 place-items-center ${TONE[state[s.key]]}`} aria-hidden>
+                  {state[s.key] === "running" ? <Spinner /> : ICON[state[s.key]]}
+                </span>
+                <span className={`truncate ${locked(s.key) ? "text-mute line-through" : ""}`}>{i + 1}. {s.label}</span>
+                <span className="sr-only">({STATE_LABEL[state[s.key]]})</span>
               </button>
             </li>
           ))}
-          <p className="mt-4 px-2 text-[11px] leading-4 text-mute">Ctrl+Enter runs the step. Alt+↑/↓ moves between steps.</p>
+          <div className="mt-4 space-y-1 px-2 text-[11px] leading-4 text-mute">
+            <div><Kbd>Ctrl Enter</Kbd> run the step</div>
+            <div><Kbd>Alt ↑</Kbd> <Kbd>Alt ↓</Kbd> move between steps</div>
+            <div><Kbd>Alt ←</Kbd> back to projects</div>
+          </div>
           {repoConfig.length > 0 && (
             <p className="mt-3 px-2 text-[11px] leading-4 text-accent" title={repoConfig.join(", ")}>
               release-desk.json applies {repoConfig.length} setting{repoConfig.length === 1 ? "" : "s"}
@@ -260,18 +329,13 @@ export default function Wizard({ id, resumeRunId, go }: { id: number; resumeRunI
         </ol>
 
         <section className="min-w-0 flex-1 overflow-auto p-5">
-          {published && (
-            <div className="mb-4 flex items-center gap-3 rounded-md border border-ok/40 bg-ok/10 px-4 py-3 text-[13px]">
-              <span className="text-ok">{dry ? "Dry run finished: nothing was changed." : `Released ${plan?.tag ?? ""}.`}</span>
-              {!dry && releaseUrl && <Button onClick={() => openUrl(releaseUrl)}>Open release</Button>}
-              <Button className="ml-auto" onClick={() => go({ page: "history", id })}>View history</Button>
-            </div>
-          )}
           {active === "changes" && (
-            <div className="h-full min-h-[420px]">
-              <Changes projectId={id} busy={busy} refreshKey={refresh}
-                onSkip={() => skip("changes", nextVisible("changes"))}
-                onCommit={(files, message, allowSecrets) => exec("changes", (b) => api.commit({ ...b, files, message, allowSecrets }), nextVisible("changes"))} />
+            <div className="flex h-full min-h-[420px] flex-col">
+              <div className="min-h-0 flex-1">
+                <Changes projectId={id} busy={busy} refreshKey={refresh}
+                  onSkip={() => skip("changes", "push")}
+                  onCommit={(files, message, allowSecrets) => exec("changes", (b) => api.commit({ ...b, files, message, allowSecrets }), "push")} />
+              </div>
             </div>
           )}
 
@@ -330,7 +394,7 @@ export default function Wizard({ id, resumeRunId, go }: { id: number; resumeRunI
                     <>
                       <div className="mb-3 flex items-center gap-2">
                         <span className="font-medium">PR #{prNumber}</span>
-                        {prStatus && <Button className="!px-2 !py-0.5 text-xs" onClick={() => openUrl(prStatus.pr.html_url)}>Open</Button>}
+                        {prStatus && <Button size="sm" onClick={() => openUrl(prStatus.pr.html_url)}>Open on GitHub</Button>}
                         {prStatus?.pr.merged && <Badge tone="ok">merged</Badge>}
                         {prStatus?.pr.mergeable === false && <Badge tone="bad">conflicts</Badge>}
                       </div>
@@ -345,9 +409,10 @@ export default function Wizard({ id, resumeRunId, go }: { id: number; resumeRunI
                           <ul className="mb-4 max-h-48 overflow-auto rounded-md border border-line bg-bg p-2 text-[12px]">
                             {prStatus.checks.runs.map((c, i) => (
                               <li key={i} className="flex gap-2">
-                                <span className={c.status !== "completed" ? "text-accent" : c.conclusion === "success" ? "text-ok" : "text-bad"}>
-                                  {c.status !== "completed" ? "⏳" : c.conclusion === "success" ? "✓" : "✗"}
-                                </span>{c.name}
+                                <span className={`grid w-4 place-items-center ${c.status !== "completed" ? "text-accent" : c.conclusion === "success" ? "text-ok" : c.conclusion === "skipped" || c.conclusion === "neutral" ? "text-mute" : "text-bad"}`}>
+                                  {c.status !== "completed" ? <Spinner /> : c.conclusion === "success" ? "✓" : c.conclusion === "skipped" || c.conclusion === "neutral" ? "-" : "✗"}
+                                </span>
+                                {c.html_url ? <button type="button" className="text-left hover:underline" onClick={() => openUrl(c.html_url!)}>{c.name}</button> : c.name}
                               </li>
                             ))}
                             {!prStatus.checks.total && <li className="text-mute">No checks reported for this commit.</li>}
@@ -358,13 +423,22 @@ export default function Wizard({ id, resumeRunId, go }: { id: number; resumeRunI
                         <input type="checkbox" checked={allowFailing} onChange={(e) => setAllowFailing(e.target.checked)} />
                         Merge even if checks are pending or failing
                       </label>
+                      {prStatus?.pr.merged ? (
+                        <Button data-primary variant="primary" onClick={() => { setState((s) => ({ ...s, merge: dry ? "dry" : "ok" })); setActive("version"); }}>
+                          Already merged: continue →
+                        </Button>
+                      ) : (
                       <Button data-primary variant="primary"
-                        disabled={busy || (!allowFailing && !!prStatus && (prStatus.checks.pending > 0 || prStatus.checks.failed > 0))}
+                        disabled={busy || prStatus?.pr.mergeable === false || (!allowFailing && !!prStatus && (prStatus.checks.pending > 0 || prStatus.checks.failed > 0))}
                         onClick={() => ask("Merge pull request", [["PR", `#${prNumber} → ${project.default_branch}`], ["Method", o.merge_method],
                           ["Then", `checkout ${project.default_branch}, fast-forward from origin`]],
                           () => exec("merge", (b) => api.mergePr({ ...b, number: prNumber, allowFailing }), "version", "Merge PR"), true)}>
                         Merge…
                       </Button>
+                      )}
+                      {prStatus?.pr.mergeable === false && !prStatus.pr.merged && (
+                        <p className="mt-2 text-xs text-bad">The PR has conflicts. Resolve them on GitHub or locally, push, and the status updates here.</p>
+                      )}
                     </>
                   )}
                 </>
@@ -374,23 +448,32 @@ export default function Wizard({ id, resumeRunId, go }: { id: number; resumeRunI
 
           {active === "version" && (
             <StepBox title="Version bump">
-              <div className="mb-4 flex flex-wrap items-end gap-2">
-                {(["auto", "patch", "minor", "major"] as const).map((k) => (
-                  <Button key={k} disabled={!!frozen} variant={bump.kind === k ? "primary" : "ghost"} onClick={() => setBump({ kind: k })}>
-                    {k === "auto" ? `Auto${plan ? ` (${plan.suggested_level})` : ""}` : k}
-                  </Button>
-                ))}
-                <Button disabled={!!frozen} variant={bump.kind === "prerelease" ? "primary" : "ghost"} onClick={() => setBump({ kind: "prerelease", id: "rc" })}>prerelease</Button>
-                {bump.kind === "prerelease" && !frozen && (
-                  <select className={`${inputCls} !w-24`} value={bump.id} onChange={(e) => setBump({ kind: "prerelease", id: e.target.value })}>
-                    {["alpha", "beta", "rc"].map((x) => <option key={x}>{x}</option>)}
-                  </select>
-                )}
-                <Button disabled={!!frozen} variant={bump.kind === "custom" ? "primary" : "ghost"} onClick={() => setBump({ kind: "custom", version: plan?.next ?? "" })}>custom</Button>
-                {bump.kind === "custom" && !frozen && (
-                  <input className={`${inputCls} !w-32 font-mono`} value={bump.version} onChange={(e) => setBump({ kind: "custom", version: e.target.value })} />
-                )}
-              </div>
+              <fieldset disabled={!!frozen} className="mb-4">
+                <legend className="mb-2 text-xs font-medium text-mute">Bump{frozen ? " (locked: the version is already written)" : ""}</legend>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[13px]">
+                  {BUMPS.map((b) => (
+                    <label key={b.kind} className="flex items-center gap-1.5">
+                      <input type="radio" name="bump" value={b.kind} checked={bump.kind === b.kind}
+                        onChange={() => {
+                          if (b.kind === "prerelease") setBump({ kind: "prerelease", id: "rc" });
+                          else if (b.kind === "custom") { const v = plan?.next ?? ""; setCustomDraft(v); setBump({ kind: "custom", version: v }); }
+                          else setBump({ kind: b.kind });
+                        }} />
+                      {b.kind === "auto" && plan ? `Auto (${plan.suggested_level})` : b.label}
+                    </label>
+                  ))}
+                  {bump.kind === "prerelease" && (
+                    <select aria-label="Prerelease identifier" className={`${inputCls} !w-24`} value={bump.id}
+                      onChange={(e) => setBump({ kind: "prerelease", id: e.target.value })}>
+                      {["alpha", "beta", "rc"].map((x) => <option key={x}>{x}</option>)}
+                    </select>
+                  )}
+                  {bump.kind === "custom" && (
+                    <input aria-label="Custom version" className={`${inputCls} !w-36 font-mono`} value={customDraft} placeholder="1.2.3"
+                      spellCheck={false} onChange={(e) => setCustomDraft(e.target.value)} />
+                  )}
+                </div>
+              </fieldset>
               {planErr && <p className="mb-3 text-bad">{planErr}</p>}
               {plan && (
                 <>
@@ -415,12 +498,17 @@ export default function Wizard({ id, resumeRunId, go }: { id: number; resumeRunI
                     {!plan.commits.length && <li className="text-mute">No commits since the last tag.</li>}
                   </ul>
                   <div className="flex gap-2">
-                    <Button data-primary variant="primary" disabled={busy}
-                      onClick={async () => {
-                        const p = plan;
-                        const r = await exec("version", (b) => api.version({ ...b, next: p.next }), "notes");
-                        if (r?.ok) setFrozen(p);
-                      }}>Write {plan.next}</Button>
+                    {frozen ? (
+                      <Button data-primary variant="primary" onClick={() => setActive("notes")}>Continue to notes →</Button>
+                    ) : (
+                      <Button data-primary variant="primary"
+                        disabled={busy || !!planErr || (bump.kind === "custom" && customDraft.trim() !== bump.version)}
+                        onClick={async () => {
+                          const p = plan;
+                          const r = await exec("version", (b) => api.version({ ...b, next: p.next }), "notes");
+                          if (r?.ok) setFrozen(p);
+                        }}>Write {plan.next}</Button>
+                    )}
                     {frozen && state.tag !== "ok" && <Button variant="danger" disabled={busy} onClick={doRollback}>Undo bump…</Button>}
                   </div>
                 </>
@@ -464,7 +552,7 @@ export default function Wizard({ id, resumeRunId, go }: { id: number; resumeRunI
                 {(state.tag === "fail" || (project.local_only && state.tag === "ok")) && (
                   <Button variant="danger" disabled={busy} onClick={doRollback}>Roll back…</Button>
                 )}
-                {project.local_only && state.tag !== "idle" && <Button onClick={finishLocal}>Finish run</Button>}
+                {project.local_only && (state.tag === "ok" || state.tag === "dry") && <Button disabled={busy} onClick={finishRun}>Finish run</Button>}
               </div>
               <p className="mt-3 text-[11px] text-mute">Roll back deletes the local tag, drops the release commit with a soft reset and restores the version files. It refuses once anything is on the remote and never force-pushes.</p>
             </StepBox>
@@ -502,14 +590,14 @@ export default function Wizard({ id, resumeRunId, go }: { id: number; resumeRunI
 
           {active === "release" && plan && (
             <StepBox title="Draft GitHub release" locked={locked("release")}>
-              <label className="mb-4 flex items-center gap-2">
-                <input type="checkbox" checked={prerelease || plan.next.includes("-")} onChange={(e) => setPrerelease(e.target.checked)} />
-                Mark as prerelease
+              <label className="mb-4 flex items-center gap-2" title={forcedPre ? `${plan.next} is a prerelease version` : ""}>
+                <input type="checkbox" checked={isPre} disabled={forcedPre} onChange={(e) => setPrerelease(e.target.checked)} />
+                Mark as prerelease{forcedPre && <span className="text-xs text-mute">(required for {plan.next})</span>}
               </label>
               <div className="flex flex-wrap gap-2">
                 <Button data-primary variant="primary" disabled={busy}
-                  onClick={() => ask("Create draft release", [["Tag", plan.tag], ["Request", `POST /repos/${target}/releases`]], async () => {
-                    const r = await exec("release", (b) => api.release({ ...b, next: plan.next, notes, prerelease }));
+                  onClick={() => ask("Create draft release", [["Tag", plan.tag], ["Prerelease", isPre ? "yes" : "no"], ["Request", `POST /repos/${target}/releases`]], async () => {
+                    const r = await exec("release", (b) => api.release({ ...b, next: plan.next, notes, prerelease: isPre }));
                     if (r?.ok) { setReleaseId(r.meta.release_id ?? 0); setReleaseUrl(r.meta.url ?? ""); }
                   })}>{releaseId !== null ? "Update draft…" : "Create draft…"}</Button>
                 {o.attach_artifacts && (
@@ -529,10 +617,26 @@ export default function Wizard({ id, resumeRunId, go }: { id: number; resumeRunI
 
           {active === "publish" && plan && (
             <StepBox title="Publish release" locked={locked("publish")}>
-              <p className="mb-4 text-mute">{releaseId === null ? "Create the draft first." : `Publishes draft #${releaseId || "(dry-run)"} for ${plan.tag}. Watchers are notified.`}</p>
-              <Button data-primary variant="primary" disabled={busy || releaseId === null}
-                onClick={() => ask("Publish release", [["Tag", plan.tag], ["Request", `PATCH /repos/${target}/releases/${releaseId}`]],
-                  () => exec("publish", (b) => api.publish({ ...b, releaseId: releaseId ?? 0 })), true)}>Publish…</Button>
+              {state.publish === "ok" || state.publish === "dry" ? (
+                <div className="space-y-3">
+                  <p className="text-ok">{state.publish === "dry" ? `Dry run complete for ${plan.tag}. Nothing was changed.` : `${plan.tag} is published.`}</p>
+                  <div className="flex flex-wrap gap-2">
+                    {state.publish === "ok" && target && <Button onClick={() => openUrl(`https://github.com/${target}/releases/tag/${encodeURIComponent(plan.tag)}`)}>Open release</Button>}
+                    <Button data-primary variant="primary" onClick={() => go({ page: "history", id })}>View history</Button>
+                    <Button onClick={() => go({ page: "dashboard" })}>Back to projects</Button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <p className="mb-4 text-mute">{releaseId === null ? "Create the draft in the previous step first." : `Publishes draft #${releaseId || "(dry-run)"} for ${plan.tag}. Watchers are notified.`}</p>
+                  <div className="flex gap-2">
+                    <Button data-primary variant="primary" disabled={busy || releaseId === null}
+                      onClick={() => ask("Publish release", [["Tag", plan.tag], ["Request", `PATCH /repos/${target}/releases/${releaseId}`]],
+                        () => exec("publish", (b) => api.publish({ ...b, releaseId: releaseId ?? 0 })), true)}>Publish…</Button>
+                    {releaseId === null && <Button onClick={() => setActive("release")}>← Draft release</Button>}
+                  </div>
+                </>
+              )}
             </StepBox>
           )}
           {needPlan(active) && <p className="text-mute">{planErr || "Computing version…"}</p>}
