@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { open, ask } from "@tauri-apps/plugin-dialog";
 import { Account, Adapter, ALL_STEPS, api, defaultOptions, errText, Project, ProjectOptions, TEMPLATES } from "../lib/api";
 import { Badge, Button, Card, Field, inputCls, Kbd, Notice, PageHeader, Spinner } from "../components/ui";
-import { isTyping } from "../lib/nav";
+import { isTyping, setLeaveGuard } from "../lib/nav";
 import type { Route } from "../App";
 
 const blank: Project = {
@@ -161,6 +161,7 @@ export default function AddProject({ go, editId }: { go: (r: Route) => void | Pr
       const full = { ...p, options: { ...p.options, dispatch_inputs: parseInputs(inputsText) } };
       if (editId) await api.updateProject(full);
       else await api.addProject(full);
+      leaving.current = true;
       await go({ page: "dashboard" });
     } catch (e) {
       setErr(errText(e));
@@ -177,6 +178,7 @@ export default function AddProject({ go, editId }: { go: (r: Route) => void | Pr
       );
       if (!ok) return;
       await api.removeProject(p.id);
+      leaving.current = true;
       await go({ page: "dashboard" });
     } catch (e) {
       setErr(errText(e));
@@ -184,6 +186,23 @@ export default function AddProject({ go, editId }: { go: (r: Route) => void | Pr
   }
 
   const cancel = () => go({ page: "dashboard" });
+
+  // Unsaved changes: leaving by any route (Escape, Cancel, sidebar, Ctrl+N) asks first.
+  // Edit mode compares with the project as loaded; add mode counts as changed once a folder is chosen.
+  const snapshot = JSON.stringify([p, inputsText]);
+  const baseline = useRef<string | null>(null);
+  useEffect(() => {
+    if (editId && loaded && baseline.current === null) baseline.current = snapshot;
+  }, [loaded, editId, snapshot]);
+  const dirtyRef = useRef(false);
+  dirtyRef.current = editId ? baseline.current !== null && snapshot !== baseline.current : !!p.path;
+  const leaving = useRef(false); // set by save and remove, which navigate on purpose
+  useEffect(() => {
+    setLeaveGuard(async () =>
+      leaving.current || !dirtyRef.current ||
+      (await dialog(() => ask("Discard your unsaved changes to this project?", { title: "Unsaved changes", kind: "warning", okLabel: "Discard", cancelLabel: "Keep editing" }))));
+    return () => setLeaveGuard(null);
+  }, []);
 
   // Keyboard: Ctrl+S saves, Ctrl+O browses (add mode), Escape cancels.
   const keys = useRef({ save, pick, cancel, canSave, editId });

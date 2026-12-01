@@ -127,7 +127,7 @@ export default function Wizard({ id, resumeRunId, go }: { id: number; resumeRunI
     if (bump.kind !== "custom" || customDraft === bump.version) return;
     const t = setTimeout(() => setBump({ kind: "custom", version: customDraft.trim() }), 350);
     return () => clearTimeout(t);
-  }, [customDraft]);
+  }, [customDraft, bump.kind]); // switching away from Custom cancels a pending update
 
   // Leaving mid-run: warn while a step runs or a live run is open. The run stays resumable from History.
   const guardState = useRef({ busy, runId, finished, dry });
@@ -231,6 +231,7 @@ export default function Wizard({ id, resumeRunId, go }: { id: number; resumeRunI
       }
     }
     setFinished(true);
+    guardState.current.finished = true; // the guard runs before React re-renders
     go({ page: "history", id });
   };
 
@@ -500,7 +501,8 @@ export default function Wizard({ id, resumeRunId, go }: { id: number; resumeRunI
                     {frozen ? (
                       <Button data-primary variant="primary" onClick={() => setActive("notes")}>Continue to notes →</Button>
                     ) : (
-                      <Button data-primary variant="primary" disabled={busy || !!planErr}
+                      <Button data-primary variant="primary"
+                        disabled={busy || !!planErr || (bump.kind === "custom" && customDraft.trim() !== bump.version)}
                         onClick={async () => {
                           const p = plan;
                           const r = await exec("version", (b) => api.version({ ...b, next: p.next }), "notes");
