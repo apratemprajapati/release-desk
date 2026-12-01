@@ -15,17 +15,47 @@
   --font-mono: "Cascadia Code", Consolas, ui-monospace, monospace;
 }
 
-/* Native form controls: the OS draws inputs, selects, textareas, checkboxes
-   and radios (dark via color-scheme). Undo Tailwind preflight for them and
-   never restyle them. See CLAUDE.md "UI rules". */
+/* Form controls stay real <input>, <select> and <textarea> elements. Text
+   fields, textareas and select boxes take the app's look; select popups,
+   checkboxes, radios and file pickers stay native (dark via color-scheme).
+   See CLAUDE.md "UI rules". */
 :root { color-scheme: dark; accent-color: var(--color-accent); }
 @layer base {
   input, select, textarea { all: revert; font: inherit; font-size: 13px; }
+  :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"]), select, textarea) {
+    box-sizing: border-box;
+    background-color: var(--color-bg);
+    color: var(--color-ink);
+    border: 1px solid var(--color-line);
+    border-radius: 6px;
+    padding: 5px 10px;
+    line-height: 20px;
+    transition: border-color 120ms, box-shadow 120ms;
+  }
+  :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"]), select, textarea):hover:not(:disabled, :focus) {
+    border-color: color-mix(in srgb, var(--color-mute) 55%, var(--color-line));
+  }
+  :is(input, textarea)::placeholder { color: var(--color-mute); opacity: 0.7; }
+  :is(input, select, textarea):disabled { opacity: 0.55; cursor: not-allowed; }
+  input[readonly], textarea[readonly] { color: var(--color-mute); }
+  select { padding-right: 6px; cursor: pointer; }
+  /* The popup list stays the native one; explicit colors keep it dark even
+     when the OS app theme is light. */
+  option, optgroup { background-color: var(--color-panel); color: var(--color-ink); }
+  option:disabled { color: var(--color-mute); }
+  textarea { resize: vertical; }
 }
 
 html, body, #root { height: 100%; }
 body { background: var(--color-bg); color: var(--color-ink); font-family: var(--font-sans); font-size: 14px; }
 :focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+/* Unlayered like the rule above (a layered rule would lose to it): fields use
+   a ring instead of the offset outline. */
+:is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"]), select, textarea):focus-visible {
+  outline: none;
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 25%, transparent);
+}
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: var(--color-line); border-radius: 6px; border: 2px solid transparent; background-clip: padding-box; }
