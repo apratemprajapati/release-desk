@@ -215,6 +215,7 @@ export default function Wizard({ id, resumeRunId, go }: { id: number; resumeRunI
     setState(initialStates(project));
     setReleaseId(null); setReleaseUrl(""); setFrozen(null); setPrNumber(null); setPrStatus(null);
     setActionsRun(null); setActionsRunId(null); setAllowFailing(false); setPrerelease(false);
+    setBump({ kind: "auto" }); setCustomDraft(""); setNotes("");
     setActive("changes");
     setLog("");
     setRefresh((n) => n + 1);
@@ -331,9 +332,9 @@ export default function Wizard({ id, resumeRunId, go }: { id: number; resumeRunI
             <div className="flex h-full min-h-[420px] flex-col">
               <div className="min-h-0 flex-1">
                 <Changes projectId={id} busy={busy} refreshKey={refresh}
-                  onCommit={(files, message) => exec("changes", (b) => api.commit({ ...b, files, message }), "push")} />
+                  onSkip={() => skip("changes", "push")}
+                  onCommit={(files, message, allowSecrets) => exec("changes", (b) => api.commit({ ...b, files, message, allowSecrets }), "push")} />
               </div>
-              <div className="mt-2 flex shrink-0 justify-end"><Button onClick={() => skip("changes", "push")}>Skip</Button></div>
             </div>
           )}
 

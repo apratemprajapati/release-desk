@@ -162,7 +162,10 @@ export default function Settings() {
       setUpdMsg({ tone: "ok", text: `Installed ${u.version}. Restarting…` });
       await relaunch();
     } catch (e) {
-      setUpdMsg({ tone: "bad", text: `Update check failed: ${errText(e)}` });
+      const m = errText(e);
+      setUpdMsg({ tone: "bad", text: /pubkey|public key|signature|latest\.json|404/i.test(m)
+        ? "Updates aren't set up for this build yet (no signed releases). Install new versions from the GitHub releases page."
+        : `Update check failed: ${m}` });
     } finally {
       if (mounted.current) setUpdBusy(false);
     }

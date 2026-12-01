@@ -8,6 +8,19 @@ use serde_json::{json, Value};
 
 pub const API: &str = "https://api.github.com";
 
+/// Artifact downloads and asset uploads can be hundreds of MB.
+const TRANSFER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+fn content_type(name: &str) -> &'static str {
+    match name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+        "zip" => "application/zip",
+        "json" => "application/json",
+        "txt" | "sig" | "md" => "text/plain",
+        "gz" | "tgz" => "application/gzip",
+        _ => "application/octet-stream",
+    }
+}
+
 pub struct Client {
     base: String,
     token: String,
@@ -163,6 +176,9 @@ impl Client {
             token: token.to_string(),
             http: reqwest::Client::builder()
                 .user_agent(concat!("release-desk/", env!("CARGO_PKG_VERSION")))
+                // API calls fail instead of hanging; transfers override this per request.
+                .connect_timeout(std::time::Duration::from_secs(20))
+                .timeout(std::time::Duration::from_secs(120))
                 .build()?,
         })
     }
@@ -352,7 +368,7 @@ impl Client {
         let path = format!("/repos/{o}/{r}/actions/artifacts/{id}/zip");
         ctx.log(&format!("GET {path}"));
         let resp = self.http.get(format!("{}{}", self.base, path)).bearer_auth(&self.token)
-            .header("X-GitHub-Api-Version", "2022-11-28").send().await?;
+            .header("X-GitHub-Api-Version", "2022-11-28").timeout(TRANSFER_TIMEOUT).send().await?;
         if !resp.status().is_success() {
             return Err(Error::GitHub(format!("download artifact {id} -> {}", resp.status())));
         }
@@ -367,9 +383,15 @@ impl Client {
         if base.is_empty() {
             return Err(Error::GitHub("release has no upload_url".into()));
         }
+        // The token is only ever sent to GitHub's upload host (or the API host in tests).
+        let host = reqwest::Url::parse(&base).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_default();
+        let api_host = reqwest::Url::parse(&self.base).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_default();
+        if host != "uploads.github.com" && host != api_host {
+            return Err(Error::Blocked(format!("refusing to send the token to upload host '{host}'")));
+        }
         let resp = self.http.post(&base).query(&[("name", name)]).bearer_auth(&self.token)
-            .header("Accept", "application/vnd.github+json").header("Content-Type", "application/zip")
-            .body(bytes).send().await?;
+            .header("Accept", "application/vnd.github+json").header("Content-Type", content_type(name))
+            .timeout(TRANSFER_TIMEOUT).body(bytes).send().await?;
         if !resp.status().is_success() {
             return Err(Error::GitHub(format!("upload {name} -> {}", resp.status())));
         }
@@ -419,7 +441,11 @@ pub enum DevicePoll {
 }
 
 fn web_client() -> Result<reqwest::Client> {
-    Ok(reqwest::Client::builder().user_agent(concat!("release-desk/", env!("CARGO_PKG_VERSION"))).build()?)
+    Ok(reqwest::Client::builder()
+        .user_agent(concat!("release-desk/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .timeout(std::time::Duration::from_secs(60))
+        .build()?)
 }
 
 /// Step 1 of the OAuth device flow. `scope` "repo workflow" covers releases and dispatch.
@@ -458,6 +484,22 @@ pub async fn device_poll(web: Option<&str>, client_id: &str, device_code: &str, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn content_types_by_extension() {
+        assert_eq!(content_type("App_0.2.0_x64-setup.exe"), "application/octet-stream");
+        assert_eq!(content_type("App.msi"), "application/octet-stream");
+        assert_eq!(content_type("latest.json"), "application/json");
+        assert_eq!(content_type("dist.ZIP"), "application/zip");
+    }
+
+    #[tokio::test]
+    async fn upload_refuses_foreign_host() {
+        let c = Client::new(Some("https://api.github.com"), "ghp_x0000000000000000000000").unwrap();
+        let rel = Release { id: 1, upload_url: "https://evil.example/upload{?name,label}".into(), ..Default::default() };
+        let e = c.upload_asset(&crate::exec::Ctx::new(false), &rel, "a.exe", vec![1]).await.unwrap_err();
+        assert!(e.to_string().contains("refusing to send the token"));
+    }
 
     #[test]
     fn summarises_checks() {

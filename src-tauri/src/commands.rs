@@ -11,14 +11,16 @@ use std::path::PathBuf;
 use tauri::State;
 
 type D<'a> = State<'a, Desk>;
+// Every command is async: Tauri runs non-async commands on the main thread, so a
+// git push or fetch there would freeze the whole window.
 
 #[tauri::command]
-pub fn detect_project(desk: D, path: String) -> Result<pipeline::Detected> {
+pub async fn detect_project(desk: D<'_>, path: String) -> Result<pipeline::Detected> {
     pipeline::detect(&desk.ctx(false), &PathBuf::from(path))
 }
 
 #[tauri::command]
-pub fn add_project(desk: D, project: Project) -> Result<i64> {
+pub async fn add_project(desk: D<'_>, project: Project) -> Result<i64> {
     if !PathBuf::from(&project.path).join(".git").exists() {
         return Err(Error::Git("folder is not a git repository root".into()));
     }
@@ -26,17 +28,17 @@ pub fn add_project(desk: D, project: Project) -> Result<i64> {
 }
 
 #[tauri::command]
-pub fn update_project(desk: D, project: Project) -> Result<()> {
+pub async fn update_project(desk: D<'_>, project: Project) -> Result<()> {
     desk.store.update_project(&project)
 }
 
 #[tauri::command]
-pub fn remove_project(desk: D, id: i64) -> Result<()> {
+pub async fn remove_project(desk: D<'_>, id: i64) -> Result<()> {
     desk.store.remove_project(id)
 }
 
 #[tauri::command]
-pub fn list_projects(desk: D) -> Result<Vec<Project>> {
+pub async fn list_projects(desk: D<'_>) -> Result<Vec<Project>> {
     desk.store.projects()
 }
 
@@ -47,13 +49,13 @@ pub async fn dashboard(desk: D<'_>) -> Result<Vec<pipeline::Overview>> {
 }
 
 #[tauri::command]
-pub fn git_status(desk: D, id: i64) -> Result<crate::git::Status> {
+pub async fn git_status(desk: D<'_>, id: i64) -> Result<crate::git::Status> {
     let p = desk.project(id)?;
     crate::git::status(&desk.ctx(false), &Desk::repo(&p))
 }
 
 #[tauri::command]
-pub fn git_diff(desk: D, id: i64, path: String, untracked: bool) -> Result<String> {
+pub async fn git_diff(desk: D<'_>, id: i64, path: String, untracked: bool) -> Result<String> {
     let p = desk.project(id)?;
     let d = crate::git::diff_file(&desk.ctx(false), &Desk::repo(&p), &path, untracked)?;
     // Cap very large diffs so the webview stays responsive.
@@ -61,7 +63,7 @@ pub fn git_diff(desk: D, id: i64, path: String, untracked: bool) -> Result<Strin
 }
 
 #[tauri::command]
-pub fn release_plan(desk: D, id: i64, bump: Bump) -> Result<pipeline::Plan> {
+pub async fn release_plan(desk: D<'_>, id: i64, bump: Bump) -> Result<pipeline::Plan> {
     let p = desk.project(id)?;
     pipeline::plan(&desk.ctx(false), &p, &bump)
 }
@@ -73,7 +75,7 @@ pub struct RunStart {
 }
 
 #[tauri::command]
-pub fn start_run(desk: D, id: i64, dry_run: bool) -> Result<RunStart> {
+pub async fn start_run(desk: D<'_>, id: i64, dry_run: bool) -> Result<RunStart> {
     let p = desk.project(id)?;
     let from = pipeline::current_version(&desk.ctx(false), &p).map(|v| v.to_string()).unwrap_or_default();
     let run_id = desk.store.start_run(id, &from, &from, dry_run)?;
@@ -81,36 +83,36 @@ pub fn start_run(desk: D, id: i64, dry_run: bool) -> Result<RunStart> {
 }
 
 #[tauri::command]
-pub fn finish_run(desk: D, run_id: i64, status: String) -> Result<()> {
+pub async fn finish_run(desk: D<'_>, run_id: i64, status: String) -> Result<()> {
     desk.finish_run(run_id, &status)
 }
 
 #[tauri::command]
-pub fn run_commit(desk: D, run_id: Option<i64>, id: i64, dry_run: bool, files: Vec<String>, message: String) -> Result<StepOutcome> {
+pub async fn run_commit(desk: D<'_>, run_id: Option<i64>, id: i64, dry_run: bool, files: Vec<String>, message: String, allowSecrets: Option<bool>) -> Result<StepOutcome> {
     let p = desk.project(id)?;
-    Ok(desk.step_commit(run_id, &p, dry_run, &files, &message))
+    Ok(desk.step_commit_checked(run_id, &p, dry_run, &files, &message, allowSecrets.unwrap_or(false)))
 }
 
 #[tauri::command]
-pub fn run_push(desk: D, run_id: Option<i64>, id: i64, dry_run: bool) -> Result<StepOutcome> {
+pub async fn run_push(desk: D<'_>, run_id: Option<i64>, id: i64, dry_run: bool) -> Result<StepOutcome> {
     let p = desk.project(id)?;
     Ok(desk.step_push(run_id, &p, dry_run))
 }
 
 #[tauri::command]
-pub fn run_version(desk: D, run_id: Option<i64>, id: i64, dry_run: bool, next: String) -> Result<StepOutcome> {
+pub async fn run_version(desk: D<'_>, run_id: Option<i64>, id: i64, dry_run: bool, next: String) -> Result<StepOutcome> {
     let p = desk.project(id)?;
     Ok(desk.step_version(run_id, &p, dry_run, &next))
 }
 
 #[tauri::command]
-pub fn run_notes(desk: D, run_id: Option<i64>, id: i64, dry_run: bool, notes: String) -> Result<StepOutcome> {
+pub async fn run_notes(desk: D<'_>, run_id: Option<i64>, id: i64, dry_run: bool, notes: String) -> Result<StepOutcome> {
     let p = desk.project(id)?;
     Ok(desk.step_notes(run_id, &p, dry_run, &notes))
 }
 
 #[tauri::command]
-pub fn run_tag(desk: D, run_id: Option<i64>, id: i64, dry_run: bool, next: String, notes: String) -> Result<StepOutcome> {
+pub async fn run_tag(desk: D<'_>, run_id: Option<i64>, id: i64, dry_run: bool, next: String, notes: String) -> Result<StepOutcome> {
     let p = desk.project(id)?;
     Ok(desk.step_tag(run_id, &p, dry_run, &next, &notes))
 }
@@ -128,12 +130,12 @@ pub async fn run_publish(desk: D<'_>, run_id: Option<i64>, id: i64, dry_run: boo
 }
 
 #[tauri::command]
-pub fn history(desk: D, project_id: Option<i64>) -> Result<Vec<Run>> {
+pub async fn history(desk: D<'_>, project_id: Option<i64>) -> Result<Vec<Run>> {
     desk.store.runs(project_id)
 }
 
 #[tauri::command]
-pub fn list_accounts(desk: D) -> Result<Vec<Account>> {
+pub async fn list_accounts(desk: D<'_>) -> Result<Vec<Account>> {
     desk.store.accounts()
 }
 
@@ -155,7 +157,7 @@ async fn save_account(desk: &Desk, label: String, token: String) -> Result<Accou
 }
 
 #[tauri::command]
-pub fn remove_account(desk: D, id: i64) -> Result<()> {
+pub async fn remove_account(desk: D<'_>, id: i64) -> Result<()> {
     let a = desk.store.account(id)?;
     desk.secrets.delete(&a.keyring_ref)?;
     desk.store.remove_account(id)
@@ -171,7 +173,7 @@ pub struct Settings {
 }
 
 #[tauri::command]
-pub fn get_settings(desk: D) -> Result<Settings> {
+pub async fn get_settings(desk: D<'_>) -> Result<Settings> {
     Ok(Settings {
         git_path: desk.store.setting("git_path")?.unwrap_or_default(),
         default_tag_format: desk.store.setting("default_tag_format")?.unwrap_or_else(|| "v{version}".into()),
@@ -182,7 +184,7 @@ pub fn get_settings(desk: D) -> Result<Settings> {
 }
 
 #[tauri::command]
-pub fn set_setting(desk: D, key: String, value: String) -> Result<()> {
+pub async fn set_setting(desk: D<'_>, key: String, value: String) -> Result<()> {
     if !["git_path", "default_tag_format", "oauth_client_id", "ai_model"].contains(&key.as_str()) {
         return Err(Error::Other(format!("unknown setting {key}")));
     }
@@ -210,7 +212,7 @@ pub async fn merge_pr(desk: D<'_>, run_id: Option<i64>, id: i64, dry_run: bool, 
 }
 
 #[tauri::command]
-pub fn merge_ff(desk: D, run_id: Option<i64>, id: i64, dry_run: bool) -> Result<StepOutcome> {
+pub async fn merge_ff(desk: D<'_>, run_id: Option<i64>, id: i64, dry_run: bool) -> Result<StepOutcome> {
     let p = desk.project(id)?;
     Ok(desk.step_merge_ff(run_id, &p, dry_run))
 }
@@ -254,13 +256,13 @@ pub async fn attach(desk: D<'_>, run_id: Option<i64>, id: i64, dry_run: bool, re
 }
 
 #[tauri::command]
-pub fn rollback(desk: D, run_id: Option<i64>, id: i64, dry_run: bool, next: String) -> Result<StepOutcome> {
+pub async fn rollback(desk: D<'_>, run_id: Option<i64>, id: i64, dry_run: bool, next: String) -> Result<StepOutcome> {
     let p = desk.project(id)?;
     Ok(desk.rollback(run_id, &p, dry_run, &next))
 }
 
 #[tauri::command]
-pub fn resume_info(desk: D, runId: i64) -> Result<pipeline::ResumeInfo> {
+pub async fn resume_info(desk: D<'_>, runId: i64) -> Result<pipeline::ResumeInfo> {
     desk.resume_info(runId)
 }
 
@@ -305,7 +307,7 @@ pub struct Effective {
 }
 
 #[tauri::command]
-pub fn effective_project(desk: D, id: i64) -> Result<Effective> {
+pub async fn effective_project(desk: D<'_>, id: i64) -> Result<Effective> {
     let mut p = desk.store.project(id)?;
     let (mut set, mut err) = (vec![], None);
     match crate::config::load(&Desk::repo(&p)) {
@@ -325,22 +327,22 @@ fn runner_dir(p: &Project) -> Result<String> {
 }
 
 #[tauri::command]
-pub fn runner_status(desk: D, id: i64) -> Result<crate::runner::LocalRunner> {
+pub async fn runner_status(desk: D<'_>, id: i64) -> Result<crate::runner::LocalRunner> {
     Ok(desk.runners.status(&runner_dir(&desk.project(id)?)?))
 }
 
 #[tauri::command]
-pub fn runner_start(desk: D, id: i64) -> Result<crate::runner::LocalRunner> {
+pub async fn runner_start(desk: D<'_>, id: i64) -> Result<crate::runner::LocalRunner> {
     desk.runners.start(&runner_dir(&desk.project(id)?)?)
 }
 
 #[tauri::command]
-pub fn runner_stop(desk: D, id: i64) -> Result<crate::runner::LocalRunner> {
+pub async fn runner_stop(desk: D<'_>, id: i64) -> Result<crate::runner::LocalRunner> {
     desk.runners.stop(&runner_dir(&desk.project(id)?)?)
 }
 
 #[tauri::command]
-pub fn runner_log(desk: D, id: i64) -> Result<String> {
+pub async fn runner_log(desk: D<'_>, id: i64) -> Result<String> {
     Ok(desk.runners.tail_log(&runner_dir(&desk.project(id)?)?, 200))
 }
 
@@ -355,7 +357,7 @@ pub async fn github_runners(desk: D<'_>, id: i64) -> Result<serde_json::Value> {
 const AI_KEY: &str = "anthropic_api_key";
 
 #[tauri::command]
-pub fn set_ai_key(desk: D, key: String) -> Result<()> {
+pub async fn set_ai_key(desk: D<'_>, key: String) -> Result<()> {
     let key = key.trim();
     if key.is_empty() {
         return desk.secrets.delete(AI_KEY);

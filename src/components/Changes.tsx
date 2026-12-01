@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, errText, Status } from "../lib/api";
+import { ask } from "@tauri-apps/plugin-dialog";
+import { api, errText, looksSecret, Status } from "../lib/api";
 import { Badge, Button, Field, inputCls, Notice, Spinner } from "./ui";
 
 const TYPES = ["feat", "fix", "perf", "refactor", "docs", "test", "build", "ci", "chore", "style", "revert"];
@@ -30,7 +31,8 @@ export function Changes(props: {
   projectId: number;
   busy: boolean;
   refreshKey: number;
-  onCommit: (files: string[], message: string) => void;
+  onCommit: (files: string[], message: string, allowSecrets: boolean) => void;
+  onSkip: () => void;
 }) {
   const [st, setSt] = useState<Status | null>(null);
   const [sel, setSel] = useState<Set<string>>(new Set());
@@ -49,7 +51,8 @@ export function Changes(props: {
       if (!live) return;
       setErr("");
       setSt(s);
-      setSel(new Set(s.files.map((f) => f.path)));
+      // Only already-tracked, non-secret changes start ticked. New files are opt-in.
+      setSel(new Set(s.files.filter((f) => f.code !== "??" && !looksSecret(f.path)).map((f) => f.path)));
       setCur((c) => (c && s.files.some((f) => f.path === c) ? c : s.files[0]?.path ?? null));
     }).catch((e) => live && setErr(errText(e)));
     return () => { live = false; };
@@ -74,7 +77,21 @@ export function Changes(props: {
 
   const toggle = (p: string) => setSel((s) => { const n = new Set(s); n.has(p) ? n.delete(p) : n.add(p); return n; });
   const canCommit = !props.busy && sel.size > 0 && !!desc.trim();
-  const commit = () => { if (canCommit) props.onCommit([...sel], message); };
+  async function commit() {
+    if (!canCommit) return;
+    const secrets = [...sel].filter(looksSecret);
+    if (secrets.length) {
+      const ok = await ask(
+        `These files look like secrets (keys, certificates, .env):\n\n${secrets.join("\n")}\n\nCommitting them publishes them to everyone with access to the repository. Commit anyway?`,
+        { title: "Commit secret files?", kind: "warning", okLabel: "Commit anyway", cancelLabel: "Cancel" },
+      );
+      if (!ok) return;
+    }
+    props.onCommit([...sel], message, secrets.length > 0);
+  }
+
+  const untrackedCount = st?.files.filter((f) => f.code === "??").length ?? 0;
+  const secretCount = st?.files.filter((f) => looksSecret(f.path)).length ?? 0;
 
   if (err) return <Notice tone="bad">{err}</Notice>;
   if (!st) return <p className="flex items-center gap-2 text-mute" role="status"><Spinner /> Reading status…</p>;
@@ -88,9 +105,18 @@ export function Changes(props: {
         <Badge tone={st.behind ? "warn" : "mute"}><span aria-hidden>↓&nbsp;</span>{st.behind} behind</Badge>
       </div>
       {st.files.length === 0 ? (
-        <p className="text-mute">Working tree is clean. Nothing to commit, so continue to Push or Version.</p>
+        <div className="flex items-center justify-between gap-3 rounded-md border border-line bg-bg p-3">
+          <p className="text-mute">Working tree is clean. Nothing to commit.</p>
+          <Button data-primary variant="primary" onClick={props.onSkip}>Continue →</Button>
+        </div>
       ) : (
         <>
+          {(secretCount > 0 || untrackedCount > 0) && (
+            <Notice tone={secretCount ? "bad" : "mute"} className="!text-xs">
+              {secretCount > 0 && `${secretCount} file${secretCount === 1 ? "" : "s"} look like secrets and are hidden from preview. Move them out of the repo or add them to .gitignore. `}
+              {untrackedCount > 0 && "New (untracked) files start unticked: tick the ones you mean to add."}
+            </Notice>
+          )}
           <div className="grid min-h-[220px] flex-1 grid-cols-[minmax(180px,280px)_1fr] overflow-hidden rounded-md border border-line">
             <div className="overflow-auto border-r border-line bg-bg">
               <label className="flex items-center gap-2 border-b border-line px-2 py-1.5 text-xs text-mute">
@@ -113,6 +139,7 @@ export function Changes(props: {
                       >
                         <span className="w-5 shrink-0 font-mono text-warn">{f.code.replace(/\./g, "").slice(0, 2) || "M"}</span>
                         <span className="truncate font-mono">{f.path}</span>
+                        {looksSecret(f.path) && <Badge tone="bad">secret?</Badge>}
                       </button>
                     </li>
                   );
@@ -158,9 +185,12 @@ export function Changes(props: {
                 <Notice tone="warn" className="!text-[11px]">Subject is {subject.length} characters; keep it under {SUBJECT_MAX}.</Notice>
               )}
             </div>
-            <Button variant="primary" data-primary disabled={!canCommit} onClick={commit} title="Commit (Enter in Description)">
-              Commit {sel.size} file{sel.size === 1 ? "" : "s"}
-            </Button>
+            <div className="flex shrink-0 gap-2">
+              <Button onClick={props.onSkip}>Skip</Button>
+              <Button variant="primary" data-primary disabled={!canCommit} onClick={commit} title="Commit (Enter in Description)">
+                Commit {sel.size} file{sel.size === 1 ? "" : "s"}
+              </Button>
+            </div>
           </div>
         </>
       )}

@@ -6,6 +6,10 @@ on:
   push:
     tags: ['v*']
 
+# Least privilege: these jobs only read the repo. Release Desk creates the release itself.
+permissions:
+  contents: read
+
 concurrency:
   group: release-${{ inputs.version || github.ref_name }}
   cancel-in-progress: false

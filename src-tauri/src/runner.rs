@@ -93,7 +93,7 @@ impl Runners {
         if let Some(mut c) = child {
             let pid = c.id().to_string();
             if cfg!(windows) {
-                let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &pid]).output();
+                let _ = crate::git::hidden(&mut Command::new("taskkill")).args(["/T", "/F", "/PID", &pid]).output();
             } else {
                 let _ = Command::new("kill").args(["-TERM", &format!("-{pid}")]).output();
             }
@@ -101,6 +101,13 @@ impl Runners {
             let _ = c.wait();
         }
         Ok(self.status(dir))
+    }
+
+    pub fn stop_all(&self) {
+        let dirs: Vec<String> = self.0.lock().unwrap().keys().cloned().collect();
+        for d in dirs {
+            let _ = self.stop(&d);
+        }
     }
 
     pub fn tail_log(&self, dir: &str, lines: usize) -> String {
