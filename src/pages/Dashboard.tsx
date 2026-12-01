@@ -74,7 +74,7 @@ export default function Dashboard({ go }: { go: (r: Route) => void }) {
                 {o.path_missing ? <Badge tone="bad">missing</Badge> : o.dirty ? <Badge tone="warn">{o.dirty} changed</Badge> : <Badge tone="ok">clean</Badge>}
               </div>
             </div>
-            <dl className="my-3 grid grid-cols-2 gap-y-1.5 text-[13px]">
+            <dl className="my-3 grid grid-cols-[max-content_1fr] gap-x-6 gap-y-1.5 text-[13px]">
               <dt className="text-mute">Version</dt>
               <dd className="min-w-0 font-mono" title={o.version_error ?? ""}>
                 {o.version ?? <span className="text-bad">unreadable</span>}

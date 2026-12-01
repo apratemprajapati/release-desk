@@ -82,7 +82,7 @@ export default function History({ projectId, go }: { projectId?: number; go: (r:
                 <span className="w-12 font-mono text-mute">#{r.id}</span>
                 <span className="w-40 truncate font-medium">{name(r.project_id)}</span>
                 <span className="font-mono">{r.from_version} → {r.to_version}</span>
-                {r.dry_run && <Badge tone="warn">dry run</Badge>}
+                {r.dry_run && r.status !== "dry-run" && <Badge tone="warn">dry run</Badge>}
                 <Badge tone={tone(r.status)}>{r.status}</Badge>
                 <span className="ml-auto text-xs text-mute">{new Date(r.started_at).toLocaleString()}</span>
               </button>

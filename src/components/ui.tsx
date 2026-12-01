@@ -205,7 +205,7 @@ export function PageHeader({ title, sub, children }: { title: string; sub?: Reac
         <h1 className="truncate text-xl font-semibold">{title}</h1>
         {sub && <div className="mt-0.5 text-xs text-mute">{sub}</div>}
       </div>
-      {children && <div className="flex flex-wrap items-end gap-2">{children}</div>}
+      {children && <div className="flex flex-wrap items-center gap-2">{children}</div>}
     </header>
   );
 }

@@ -328,10 +328,12 @@ export default function Wizard({ id, resumeRunId, go }: { id: number; resumeRunI
 
         <section className="min-w-0 flex-1 overflow-auto p-5">
           {active === "changes" && (
-            <div className="h-full min-h-[420px]">
-              <Changes projectId={id} busy={busy} refreshKey={refresh}
-                onCommit={(files, message) => exec("changes", (b) => api.commit({ ...b, files, message }), "push")} />
-              <div className="mt-2 flex justify-end"><Button onClick={() => skip("changes", "push")}>Skip</Button></div>
+            <div className="flex h-full min-h-[420px] flex-col">
+              <div className="min-h-0 flex-1">
+                <Changes projectId={id} busy={busy} refreshKey={refresh}
+                  onCommit={(files, message) => exec("changes", (b) => api.commit({ ...b, files, message }), "push")} />
+              </div>
+              <div className="mt-2 flex shrink-0 justify-end"><Button onClick={() => skip("changes", "push")}>Skip</Button></div>
             </div>
           )}
 
