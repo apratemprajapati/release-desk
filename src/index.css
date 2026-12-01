@@ -15,12 +15,36 @@
   --font-mono: "Cascadia Code", Consolas, ui-monospace, monospace;
 }
 
-/* Native form controls: the OS draws inputs, selects, textareas, checkboxes
-   and radios (dark via color-scheme). Undo Tailwind preflight for them and
-   never restyle them. See CLAUDE.md "UI rules". */
+/* Form controls stay real <input>, <select> and <textarea> elements. Text
+   fields, textareas and select boxes take the app's look; select popups,
+   checkboxes, radios and file pickers stay native (dark via color-scheme).
+   See CLAUDE.md "UI rules". */
 :root { color-scheme: dark; accent-color: var(--color-accent); }
 @layer base {
   input, select, textarea { all: revert; font: inherit; font-size: 13px; }
+  :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"]), select, textarea) {
+    box-sizing: border-box;
+    background-color: var(--color-bg);
+    color: var(--color-ink);
+    border: 1px solid var(--color-line);
+    border-radius: 6px;
+    padding: 5px 10px;
+    line-height: 20px;
+    transition: border-color 120ms, box-shadow 120ms;
+  }
+  :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"]), select, textarea):hover:not(:disabled, :focus) {
+    border-color: color-mix(in srgb, var(--color-mute) 55%, var(--color-line));
+  }
+  :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"]), select, textarea):focus-visible {
+    outline: none;
+    border-color: var(--color-accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 25%, transparent);
+  }
+  :is(input, textarea)::placeholder { color: var(--color-mute); opacity: 0.7; }
+  :is(input, select, textarea):disabled { opacity: 0.55; cursor: not-allowed; }
+  input[readonly], textarea[readonly] { color: var(--color-mute); }
+  select { padding-right: 6px; cursor: pointer; }
+  textarea { resize: vertical; }
 }
 
 html, body, #root { height: 100%; }
