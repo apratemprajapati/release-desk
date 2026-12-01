@@ -841,8 +841,11 @@ impl Desk {
                 // content is exactly the bump, so hand edits are never discarded.
                 for a in &p.adapters {
                     let edits = version::plan_write(a, &repo, &v).unwrap_or_default();
+                    // `--filters` gives HEAD's content as checkout writes it (eol and
+                    // smudge applied, e.g. CRLF under core.autocrlf), so it compares
+                    // byte for byte with the working tree.
                     let bases: Vec<(String, String)> = edits.iter()
-                        .filter_map(|e| git::read(&ctx, &repo, &["show", &format!("HEAD:{}", e.path)]).ok().map(|b| (e.path.clone(), b)))
+                        .filter_map(|e| git::read(&ctx, &repo, &["cat-file", "--filters", &format!("HEAD:{}", e.path)]).ok().map(|b| (e.path.clone(), b)))
                         .collect();
                     let expected = bump_only(a, &bases, &v).unwrap_or_default();
                     for (path, base) in &bases {
