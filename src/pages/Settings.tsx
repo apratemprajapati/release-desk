@@ -163,7 +163,7 @@ export default function Settings() {
       await relaunch();
     } catch (e) {
       const m = errText(e);
-      setUpdMsg({ tone: "bad", text: /pubkey|public key|signature|latest\.json|404/i.test(m)
+      setUpdMsg({ tone: "bad", text: /pubkey|public key|signature|latest\.json|release json|404/i.test(m)
         ? "Updates aren't set up for this build yet (no signed releases). Install new versions from the GitHub releases page."
         : `Update check failed: ${m}` });
     } finally {
