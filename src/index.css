@@ -44,6 +44,10 @@
   :is(input, select, textarea):disabled { opacity: 0.55; cursor: not-allowed; }
   input[readonly], textarea[readonly] { color: var(--color-mute); }
   select { padding-right: 6px; cursor: pointer; }
+  /* The popup list stays the native one; explicit colors keep it dark even
+     when the OS app theme is light. */
+  option, optgroup { background-color: var(--color-panel); color: var(--color-ink); }
+  option:disabled { color: var(--color-mute); }
   textarea { resize: vertical; }
 }
 
