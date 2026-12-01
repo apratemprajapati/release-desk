@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, errText, Status } from "../lib/api";
-import { Badge, Button, Field, inputCls } from "./ui";
+import { Badge, Button, Field, inputCls, Notice, Spinner } from "./ui";
 
 const TYPES = ["feat", "fix", "perf", "refactor", "docs", "test", "build", "ci", "chore", "style", "revert"];
+const SUBJECT_MAX = 72;
 
 function Diff({ text }: { text: string }) {
   return (
-    <pre className="h-full overflow-auto p-3 font-mono text-[12px] leading-5">
+    <pre tabIndex={0} aria-label="Diff" className="h-full overflow-auto p-3 font-mono text-[12px] leading-5">
       {text.split("\n").map((l, i) => (
         <div
           key={i}
@@ -17,7 +18,7 @@ function Diff({ text }: { text: string }) {
             : l.startsWith("@@") ? "text-accent" : "text-mute"
           }
         >
-          {l || " "}
+          {l || " "}
         </div>
       ))}
     </pre>
@@ -34,7 +35,7 @@ export function Changes(props: {
   const [st, setSt] = useState<Status | null>(null);
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [cur, setCur] = useState<string | null>(null);
-  const [diff, setDiff] = useState("");
+  const [diff, setDiff] = useState<string | null>(null);
   const [err, setErr] = useState("");
   const [type, setType] = useState("feat");
   const [scope, setScope] = useState("");
@@ -43,75 +44,121 @@ export function Changes(props: {
   const [body, setBody] = useState("");
 
   useEffect(() => {
+    let live = true;
     api.gitStatus(props.projectId).then((s) => {
+      if (!live) return;
+      setErr("");
       setSt(s);
       setSel(new Set(s.files.map((f) => f.path)));
-      setCur(s.files[0]?.path ?? null);
-    }).catch((e) => setErr(errText(e)));
+      setCur((c) => (c && s.files.some((f) => f.path === c) ? c : s.files[0]?.path ?? null));
+    }).catch((e) => live && setErr(errText(e)));
+    return () => { live = false; };
   }, [props.projectId, props.refreshKey]);
 
   useEffect(() => {
-    if (!cur || !st) return setDiff("");
+    if (!cur || !st) { setDiff(""); return; }
+    let live = true;
+    setDiff(null);
     const f = st.files.find((x) => x.path === cur);
-    api.gitDiff(props.projectId, cur, f?.code === "??").then(setDiff).catch((e) => setDiff(errText(e)));
-  }, [cur, st]);
+    api.gitDiff(props.projectId, cur, f?.code === "??")
+      .then((d) => live && setDiff(d))
+      .catch((e) => live && setDiff(errText(e)));
+    return () => { live = false; };
+  }, [cur, st, props.projectId]);
 
-  const message = useMemo(() => {
-    const head = `${type}${scope.trim() ? `(${scope.trim()})` : ""}${bang ? "!" : ""}: ${desc.trim()}`;
-    return body.trim() ? `${head}\n\n${body.trim()}\n` : `${head}\n`;
-  }, [type, scope, bang, desc, body]);
+  const subject = `${type}${scope.trim() ? `(${scope.trim()})` : ""}${bang ? "!" : ""}: ${desc.trim()}`;
+  const message = useMemo(
+    () => (body.trim() ? `${subject}\n\n${body.trim()}\n` : `${subject}\n`),
+    [subject, body],
+  );
 
   const toggle = (p: string) => setSel((s) => { const n = new Set(s); n.has(p) ? n.delete(p) : n.add(p); return n; });
+  const canCommit = !props.busy && sel.size > 0 && !!desc.trim();
+  const commit = () => { if (canCommit) props.onCommit([...sel], message); };
 
-  if (err) return <p className="text-bad">{err}</p>;
-  if (!st) return <p className="text-mute">Reading status…</p>;
+  if (err) return <Notice tone="bad">{err}</Notice>;
+  if (!st) return <p className="flex items-center gap-2 text-mute" role="status"><Spinner /> Reading status…</p>;
 
   return (
     <div className="flex h-full flex-col gap-3">
-      <div className="flex items-center gap-3 text-[13px]">
+      <div className="flex flex-wrap items-center gap-3 text-[13px]">
         <span className="font-mono">{st.branch}</span>
         {st.upstream && <span className="text-mute">→ {st.upstream}</span>}
-        <Badge tone={st.ahead ? "accent" : "mute"}>↑ {st.ahead} ahead</Badge>
-        <Badge tone={st.behind ? "warn" : "mute"}>↓ {st.behind} behind</Badge>
+        <Badge tone={st.ahead ? "accent" : "mute"}><span aria-hidden>↑&nbsp;</span>{st.ahead} ahead</Badge>
+        <Badge tone={st.behind ? "warn" : "mute"}><span aria-hidden>↓&nbsp;</span>{st.behind} behind</Badge>
       </div>
       {st.files.length === 0 ? (
         <p className="text-mute">Working tree is clean. Nothing to commit, so continue to Push or Version.</p>
       ) : (
         <>
-          <div className="grid min-h-0 flex-1 grid-cols-[280px_1fr] overflow-hidden rounded-md border border-line">
+          <div className="grid min-h-[220px] flex-1 grid-cols-[minmax(180px,280px)_1fr] overflow-hidden rounded-md border border-line">
             <div className="overflow-auto border-r border-line bg-bg">
               <label className="flex items-center gap-2 border-b border-line px-2 py-1.5 text-xs text-mute">
                 <input type="checkbox" checked={sel.size === st.files.length}
                   onChange={(e) => setSel(e.target.checked ? new Set(st.files.map((f) => f.path)) : new Set())} />
                 {sel.size}/{st.files.length} selected
               </label>
-              {st.files.map((f) => (
-                <div key={f.path}
-                  className={`flex cursor-pointer items-center gap-2 px-2 py-1 text-[12px] ${cur === f.path ? "bg-panel2" : "hover:bg-panel"}`}
-                  onClick={() => setCur(f.path)}>
-                  <input type="checkbox" checked={sel.has(f.path)} onClick={(e) => e.stopPropagation()} onChange={() => toggle(f.path)} />
-                  <span className="w-5 font-mono text-warn">{f.code.replace(/\./g, "").slice(0, 2) || "M"}</span>
-                  <span className="truncate font-mono" title={f.path}>{f.path}</span>
-                </div>
-              ))}
+              <ul aria-label="Changed files">
+                {st.files.map((f) => {
+                  const active = cur === f.path;
+                  return (
+                    <li key={f.path} className={`flex items-center gap-2 px-2 text-[12px] ${active ? "bg-panel2" : "hover:bg-panel"}`}>
+                      <input type="checkbox" aria-label={`Include ${f.path}`} checked={sel.has(f.path)} onChange={() => toggle(f.path)} />
+                      <button
+                        className="flex min-w-0 flex-1 items-center gap-2 py-1 text-left"
+                        aria-pressed={active}
+                        aria-current={active ? "true" : undefined}
+                        title={f.path}
+                        onClick={() => setCur(f.path)}
+                      >
+                        <span className="w-5 shrink-0 font-mono text-warn">{f.code.replace(/\./g, "").slice(0, 2) || "M"}</span>
+                        <span className="truncate font-mono">{f.path}</span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
             </div>
-            <div className="min-w-0 bg-bg"><Diff text={diff} /></div>
+            <div className="min-w-0 bg-bg">
+              {diff === null ? (
+                <p className="flex items-center gap-2 p-3 text-[12px] text-mute" role="status"><Spinner /> Loading diff…</p>
+              ) : diff.trim() === "" ? (
+                <p className="p-3 text-[12px] text-mute">No diff (binary or unchanged)</p>
+              ) : (
+                <Diff text={diff} />
+              )}
+            </div>
           </div>
-          <div className="grid grid-cols-[120px_160px_1fr_auto] items-end gap-2">
-            <Field label="Type">
-              <select className={inputCls} value={type} onChange={(e) => setType(e.target.value)}>
-                {TYPES.map((t) => <option key={t}>{t}</option>)}
-              </select>
-            </Field>
-            <Field label="Scope"><input className={inputCls} value={scope} onChange={(e) => setScope(e.target.value)} placeholder="optional" /></Field>
-            <Field label="Description"><input className={inputCls} value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="imperative, lower case" /></Field>
+          <div className="flex flex-wrap items-end gap-2">
+            <div className="w-[120px]">
+              <Field label="Type">
+                <select className={inputCls} value={type} onChange={(e) => setType(e.target.value)}>
+                  {TYPES.map((t) => <option key={t}>{t}</option>)}
+                </select>
+              </Field>
+            </div>
+            <div className="w-[160px]">
+              <Field label="Scope"><input className={inputCls} value={scope} onChange={(e) => setScope(e.target.value)} placeholder="optional" /></Field>
+            </div>
+            <div className="min-w-[200px] flex-1">
+              <Field label="Description">
+                <input className={inputCls} value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="imperative, lower case"
+                  onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); commit(); } }} />
+              </Field>
+            </div>
             <label className="flex items-center gap-1.5 pb-2 text-xs"><input type="checkbox" checked={bang} onChange={(e) => setBang(e.target.checked)} />breaking</label>
           </div>
-          <textarea className={`${inputCls} h-16 font-mono`} placeholder="Body (optional). Add 'BREAKING CHANGE: …' for a major bump."
+          <textarea aria-label="Commit body" className={`${inputCls} h-16 font-mono`} placeholder="Body (optional). Add 'BREAKING CHANGE: …' for a major bump."
             value={body} onChange={(e) => setBody(e.target.value)} />
-          <div className="flex items-center justify-between">
-            <code className="truncate text-xs text-mute">{message.split("\n")[0]}</code>
-            <Button variant="primary" disabled={props.busy || !sel.size || !desc.trim()} onClick={() => props.onCommit([...sel], message)}>
+          <div className="flex flex-wrap items-end justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <div className="text-[11px] font-medium text-mute">Commit message</div>
+              <code className="block break-all font-mono text-xs">{subject}</code>
+              {subject.length > SUBJECT_MAX && (
+                <Notice tone="warn" className="!text-[11px]">Subject is {subject.length} characters; keep it under {SUBJECT_MAX}.</Notice>
+              )}
+            </div>
+            <Button variant="primary" data-primary disabled={!canCommit} onClick={commit} title="Commit (Enter in Description)">
               Commit {sel.size} file{sel.size === 1 ? "" : "s"}
             </Button>
           </div>
